@@ -583,7 +583,8 @@ private struct CredentialVaultRow: Decodable {
 }
 
 private struct LegacyVaultRow: Decodable {
-    let encryptedData: VaultSnapshotV2Envelope
+    // JSONB reorders keys: decode the envelope (v2 or v3) and re-emit canonical JSON before the dataHash check.
+    let encryptedData: VaultEnvelope
     let dataHash: String
     let version: Int
 
