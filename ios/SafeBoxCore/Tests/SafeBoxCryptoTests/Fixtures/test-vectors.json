@@ -1,6 +1,6 @@
 {
   "$schema": "https://safebox.app/schemas/swift-crypto-parity.test-vectors.v1.json",
-  "generatedAt": "2026-04-21T17:20:10.554Z",
+  "generatedAt": "2026-12-03T15:19:35.783Z",
   "sourceOfTruth": "frontend/src/services/cryptoService.ts",
   "notes": [
     "Vetores gerados executando exatamente o mesmo pipeline do frontend.",
@@ -11,7 +11,8 @@
     "step2": "combinedInput = base64(pbkdf2_32bytes) + passphrase_utf8",
     "step3": "Argon2id(password=combinedInput_utf8, salt=saltBytes_32bytes, params=users.kdf_params)",
     "step4": "AES-256-GCM key = argon2_output_32bytes diretamente (sem KDF adicional)",
-    "step5": "Envelope vault-snapshot-v2: {\"version\",\"nonce\",\"encrypted\"} ordem fixa; dataHash = SHA-256 hex lower do JSON UTF-8"
+    "step5": "Envelope vault-snapshot-v2: {\"version\",\"nonce\",\"encrypted\"} ordem fixa; dataHash = SHA-256 hex lower do JSON UTF-8",
+    "step6": "Envelope vault-snapshot-v3: {\"version\",\"alg\",\"kdf\",\"nonce\",\"encrypted\"} ordem fixa; AES-GCM com AAD = LP(\"safebox/vault-aad/v1\")||LP(version)||LP(alg)||LP(kdf)||LP(userId), LP = uint32 BE + UTF-8"
   },
   "kdfVectors": [
     {
@@ -193,6 +194,40 @@
       "encryptedBase64": "MeT6RGX0PrFr+6c5LaYR9krK0HFyGt7sn4Vn2SbEKgCX3nngT2Z9MYKpcXpWmrMINsvz21jbG12WegaQUAjb/fBJvptWf0CLKznilbiZw8tOy7CH2unm5t/ogSaGbZbljTBVBqekqI8hJJWkaccTwAA+RHK+QWRjkbvdP+UYvNL/uS2Eu1IgSnAlV0UZ4ukXX/TWpi85ASs4MJNhTovFpQKiXu6yxSwTqCTs1AGqpPNk011HHB2ZZBZaSXIL95K09iJxBpfT0jeiTHVIKduyiepc157naEIEaLLnOI9S1i+P8UNQQH0nTzlcRGeRJixLraSVvJOFRqKRGFB2LryBsNhzhTuR4wG1yM8ylAiOOPZBAAH9s9glN/STJGzCgH+urzg0K0YsteuGPbUx9lV57LHKhMXF8YZQt0ht0rlkkUbGv+NED1ta6HBNgvF9T9daH/nQDr90ROW+44AVcoVHdNLS7E7qNjN99f66LiD3cq3BdvSegoA=",
       "canonicalEnvelopeJsonUtf8": "{\"version\":\"vault-snapshot-v2\",\"nonce\":\"ASNFZ4mrze/+3LqY\",\"encrypted\":\"MeT6RGX0PrFr+6c5LaYR9krK0HFyGt7sn4Vn2SbEKgCX3nngT2Z9MYKpcXpWmrMINsvz21jbG12WegaQUAjb/fBJvptWf0CLKznilbiZw8tOy7CH2unm5t/ogSaGbZbljTBVBqekqI8hJJWkaccTwAA+RHK+QWRjkbvdP+UYvNL/uS2Eu1IgSnAlV0UZ4ukXX/TWpi85ASs4MJNhTovFpQKiXu6yxSwTqCTs1AGqpPNk011HHB2ZZBZaSXIL95K09iJxBpfT0jeiTHVIKduyiepc157naEIEaLLnOI9S1i+P8UNQQH0nTzlcRGeRJixLraSVvJOFRqKRGFB2LryBsNhzhTuR4wG1yM8ylAiOOPZBAAH9s9glN/STJGzCgH+urzg0K0YsteuGPbUx9lV57LHKhMXF8YZQt0ht0rlkkUbGv+NED1ta6HBNgvF9T9daH/nQDr90ROW+44AVcoVHdNLS7E7qNjN99f66LiD3cq3BdvSegoA=\"}",
       "dataHashHexLower": "730c8e262778a0befead5dc0961fff837ff286de4615cef2933404c8a28db600"
+    }
+  ],
+  "aeadV3Vectors": [
+    {
+      "name": "aead-v3-envelope",
+      "description": "vault-snapshot-v3 of the aead-envelope-v2 payload; AAD binds version, alg, kdf and userId",
+      "kdfVectorRef": "low-ascii-short",
+      "userId": "3f2b8c1e-9a4d-4e6b-8c7f-1a2b3c4d5e6f",
+      "otherUserId": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+      "version": "vault-snapshot-v3",
+      "alg": "A256GCM",
+      "kdf": "pbkdf2-sha256+argon2id",
+      "nonceBase64": "Wv6wgwAAAAAAAAAB",
+      "plaintextJsonUtf8": "[{\"id\":\"fixed-id-0001\",\"userId\":\"user-uuid-0001\",\"title\":\"Example\",\"username\":\"user@example.com\",\"encryptedPassword\":\"test-login-secret\",\"website\":\"https://example.com\",\"notes\":null,\"isFavorite\":false,\"isHidden\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\"itemType\":\"credential\",\"totpSecret\":null}]",
+      "aadHex": "0000001473616665626f782f7661756c742d6161642f7631000000117661756c742d736e617073686f742d7633000000074132353647434d0000001670626b6466322d7368613235362b6172676f6e3269640000002433663262386331652d396134642d346536622d386337662d316132623363346435653666",
+      "encryptedBase64": "Ka3bbqFPT+jbOHGrSKQdaJtdrqIp5COtrTsIJkn6z3Ri0UjX7cg+X9lwWkyyX48jnZvPMl4siu8qRT/tfn3LpPIn8/UhgQJVeT1+7KCyv54HXtOmeftacIkgUoE0Go4k/ETLQnwgCSQr6iBNu6hLI2U6X4SDdxIrXxJQALOVVkSpVbI6ZNp+N6F+XA5wlUJTJz2/aJJa0kc1oOl1lRsoO6HqQETv/ld9ZFF+aYSOUe7OEdBPMJc8rt3quwX7VYTs+5knaeN52tpuH3m+/QDBRrpH3EYiANOEvp4u6Fh7MwJSgSKA1d86vxYKGB5G0Blx7IeWqzw3zC8a3iw+fXcOtxuOWBTFPAoFXAziazW+pqSyrLIOtM6TPM17v7UT/xZl2sjnNYM9G3XknoHCx85Ad4mTCEWIeoKZeUN7G1twqkY6tTEkIOvI4q/wdC/RHxtfnX9YkoTdfJ51WxVwNPV5m564+g==",
+      "canonicalEnvelopeJsonUtf8": "{\"version\":\"vault-snapshot-v3\",\"alg\":\"A256GCM\",\"kdf\":\"pbkdf2-sha256+argon2id\",\"nonce\":\"Wv6wgwAAAAAAAAAB\",\"encrypted\":\"Ka3bbqFPT+jbOHGrSKQdaJtdrqIp5COtrTsIJkn6z3Ri0UjX7cg+X9lwWkyyX48jnZvPMl4siu8qRT/tfn3LpPIn8/UhgQJVeT1+7KCyv54HXtOmeftacIkgUoE0Go4k/ETLQnwgCSQr6iBNu6hLI2U6X4SDdxIrXxJQALOVVkSpVbI6ZNp+N6F+XA5wlUJTJz2/aJJa0kc1oOl1lRsoO6HqQETv/ld9ZFF+aYSOUe7OEdBPMJc8rt3quwX7VYTs+5knaeN52tpuH3m+/QDBRrpH3EYiANOEvp4u6Fh7MwJSgSKA1d86vxYKGB5G0Blx7IeWqzw3zC8a3iw+fXcOtxuOWBTFPAoFXAziazW+pqSyrLIOtM6TPM17v7UT/xZl2sjnNYM9G3XknoHCx85Ad4mTCEWIeoKZeUN7G1twqkY6tTEkIOvI4q/wdC/RHxtfnX9YkoTdfJ51WxVwNPV5m564+g==\"}",
+      "dataHashHexLower": "5665b49b43b3bfb82e946cdfbe22aada082f2214d7057282f6b6b79cb25fb93f"
+    },
+    {
+      "name": "aead-v3-card-item",
+      "description": "vault-snapshot-v3 of the card payload (semantic nulls preserved)",
+      "kdfVectorRef": "low-ascii-short",
+      "userId": "3f2b8c1e-9a4d-4e6b-8c7f-1a2b3c4d5e6f",
+      "otherUserId": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+      "version": "vault-snapshot-v3",
+      "alg": "A256GCM",
+      "kdf": "pbkdf2-sha256+argon2id",
+      "nonceBase64": "Wv6wgwAAAAAAAAAC",
+      "plaintextJsonUtf8": "[{\"id\":\"fixed-id-0002\",\"userId\":\"user-uuid-0001\",\"title\":\"My Visa Card\",\"encryptedPassword\":\"test-card-pin\",\"isFavorite\":false,\"isHidden\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\"itemType\":\"card\",\"totpSecret\":null,\"cardHolderName\":\"JOAO SILVA\",\"cardNumber\":\"4111111111111111\",\"cardBrand\":\"visa\",\"cardExpMonth\":\"12\",\"cardExpYear\":\"2029\",\"cardCvv\":null}]",
+      "aadHex": "0000001473616665626f782f7661756c742d6161642f7631000000117661756c742d736e617073686f742d7633000000074132353647434d0000001670626b6466322d7368613235362b6172676f6e3269640000002433663262386331652d396134642d346536622d386337662d316132623363346435653666",
+      "encryptedBase64": "ex8Jl7cEQHEW5z0yD7h6WWBicKesb56mlJR4lgfErSIT0awVDRN3ui58sQAWJiuOd7ElJpGCaDWYQwSRLjvpcDpqhM/MdDjs3DXonjEEGsWcyWxn267fEAPm9XF4r6hEkb0Jh+e56DkEAxrL0wVzWELhc6wfgBBYGUof0prpWRoUzEWte9Qjf18sPGckUW9PlH47Nv7aHTlkh7i0AmkaK2Oc/zQr0LUSdRmJpHwwyQSslGSrPB7qt/nfYbSyxmSKYs+0+viE7y4GUnb9d/5+9fqg0uEeVlt0O+U/0t6J/YO1kFgljdB1RqliKVTEXtbyyCffaHUDBezSK6rcPHQamTpuZSNkGZlSrG2lJUujHwLvYm5h8uQBQitB4+s4ZuQGUC3D1WuEl2azIRrX1+rgvnAa4/GplIYKyNP1P4EY0tMCtpigz+SvxmYpae+7RgYUdXYVTcDJQAMDu77274PZr5s/uj5qHL0yUOsHbWSHX+ZjVqp6zGmUoTvsGNPv6X6yx7ovcSWbkUb9Kzeq7UlMbjbZvIY8xElcwMznrw==",
+      "canonicalEnvelopeJsonUtf8": "{\"version\":\"vault-snapshot-v3\",\"alg\":\"A256GCM\",\"kdf\":\"pbkdf2-sha256+argon2id\",\"nonce\":\"Wv6wgwAAAAAAAAAC\",\"encrypted\":\"ex8Jl7cEQHEW5z0yD7h6WWBicKesb56mlJR4lgfErSIT0awVDRN3ui58sQAWJiuOd7ElJpGCaDWYQwSRLjvpcDpqhM/MdDjs3DXonjEEGsWcyWxn267fEAPm9XF4r6hEkb0Jh+e56DkEAxrL0wVzWELhc6wfgBBYGUof0prpWRoUzEWte9Qjf18sPGckUW9PlH47Nv7aHTlkh7i0AmkaK2Oc/zQr0LUSdRmJpHwwyQSslGSrPB7qt/nfYbSyxmSKYs+0+viE7y4GUnb9d/5+9fqg0uEeVlt0O+U/0t6J/YO1kFgljdB1RqliKVTEXtbyyCffaHUDBezSK6rcPHQamTpuZSNkGZlSrG2lJUujHwLvYm5h8uQBQitB4+s4ZuQGUC3D1WuEl2azIRrX1+rgvnAa4/GplIYKyNP1P4EY0tMCtpigz+SvxmYpae+7RgYUdXYVTcDJQAMDu77274PZr5s/uj5qHL0yUOsHbWSHX+ZjVqp6zGmUoTvsGNPv6X6yx7ovcSWbkUb9Kzeq7UlMbjbZvIY8xElcwMznrw==\"}",
+      "dataHashHexLower": "76d2536ce353f6eaa50601c9887185c5854ecf7af48483f55cd3b09ccb7c1be4"
     }
   ]
 }

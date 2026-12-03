@@ -9,8 +9,9 @@
  *   3. Argon2id com (combinedInput, saltBytes 32, params)
  *   4. Output: 32 bytes raw que viram SymmetricKey do AES-GCM
  *
- * Tambem gera um vetor de envelope vault-snapshot-v2 com dataHash (SHA-256 hex
- * lowercase do JSON UTF-8).
+ * Tambem gera vetores de envelope vault-snapshot-v2 com dataHash (SHA-256 hex
+ * lowercase do JSON UTF-8) e vetores vault-snapshot-v3 (spec 1.1, secao 4A) com
+ * AAD = LP("safebox/vault-aad/v1") || LP(version) || LP(alg) || LP(kdf) || LP(userId).
  *
  * Requer Node 18+ (Web Crypto API global) e dependencia hash-wasm do frontend.
  *
@@ -28,10 +29,15 @@ const __dirnameInit = dirname(__filenameInit)
 
 // Usa a mesma instalacao de hash-wasm que o frontend usa em producao,
 // para garantir paridade entre vetores e codigo real do app web.
-const hashWasmUrl = new URL(
+// Com npm workspaces o pacote costuma ficar no node_modules da raiz.
+const hashWasmCandidates = [
   '../../../frontend/node_modules/hash-wasm/dist/index.esm.js',
-  import.meta.url
-)
+  '../../../node_modules/hash-wasm/dist/index.esm.js',
+].map((relative) => new URL(relative, import.meta.url))
+const hashWasmUrl = hashWasmCandidates.find((url) => existsSync(fileURLToPath(url)))
+if (!hashWasmUrl) {
+  throw new Error('hash-wasm nao encontrado: rode `npm ci` na raiz do repositorio')
+}
 const { argon2id } = await import(hashWasmUrl.href)
 
 const subtle = webcrypto.subtle
@@ -130,10 +136,14 @@ async function derivePipelineDetails(testPassphrase, saltBase64, params) {
  * Encripta com AES-256-GCM no mesmo formato do web:
  *   encrypted_b64 = base64(ciphertext || tag)
  */
-async function encryptAesGcm(rawKey, plaintext, nonceBytes) {
+async function encryptAesGcm(rawKey, plaintext, nonceBytes, additionalData) {
   const key = await subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt'])
+  const params = { name: 'AES-GCM', iv: nonceBytes, tagLength: 128 }
+  if (additionalData) {
+    params.additionalData = additionalData
+  }
   const encryptedBuf = await subtle.encrypt(
-    { name: 'AES-GCM', iv: nonceBytes, tagLength: 128 },
+    params,
     key,
     new TextEncoder().encode(plaintext)
   )
@@ -161,6 +171,42 @@ function canonicalEnvelopeJson(version, nonceB64, encryptedB64) {
     JSON.stringify('encrypted') + ':' + JSON.stringify(encryptedB64) +
     '}'
   )
+}
+
+/**
+ * Envelope vault-snapshot-v3 (spec 1.1, secao 4A.2): version, alg, kdf, nonce, encrypted.
+ */
+const V3 = {
+  version: 'vault-snapshot-v3',
+  alg: 'A256GCM',
+  kdf: 'pbkdf2-sha256+argon2id',
+  aadContext: 'safebox/vault-aad/v1',
+}
+
+function canonicalEnvelopeV3Json(nonceB64, encryptedB64) {
+  return (
+    '{' +
+    JSON.stringify('version') + ':' + JSON.stringify(V3.version) + ',' +
+    JSON.stringify('alg') + ':' + JSON.stringify(V3.alg) + ',' +
+    JSON.stringify('kdf') + ':' + JSON.stringify(V3.kdf) + ',' +
+    JSON.stringify('nonce') + ':' + JSON.stringify(nonceB64) + ',' +
+    JSON.stringify('encrypted') + ':' + JSON.stringify(encryptedB64) +
+    '}'
+  )
+}
+
+/** LP(x) = uint32 big-endian do tamanho em bytes UTF-8 || bytes UTF-8 */
+function lengthPrefixed(value) {
+  const bytes = Buffer.from(value, 'utf-8')
+  const header = Buffer.alloc(4)
+  header.writeUInt32BE(bytes.length)
+  return Buffer.concat([header, bytes])
+}
+
+function vaultAadV3(userId) {
+  return new Uint8Array(Buffer.concat([
+    V3.aadContext, V3.version, V3.alg, V3.kdf, userId.toLowerCase(),
+  ].map(lengthPrefixed)))
 }
 
 const KDF_LEVELS = {
@@ -193,6 +239,19 @@ const FIXED_NONCE3_B64 = Buffer.from([
 const FIXED_NONCE4_B64 = Buffer.from([
   0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98,
 ]).toString('base64')
+
+// nonces exclusivos dos vetores v3 (nunca reutilizar um nonce com a mesma chave)
+const FIXED_NONCE_V3A_B64 = Buffer.from([
+  0x5a, 0xfe, 0xb0, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+]).toString('base64')
+
+const FIXED_NONCE_V3B_B64 = Buffer.from([
+  0x5a, 0xfe, 0xb0, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+]).toString('base64')
+
+// userIds sinteticos no formato canonico do Supabase (UUID minusculo)
+const FIXED_USER_ID = '3f2b8c1e-9a4d-4e6b-8c7f-1a2b3c4d5e6f'
+const OTHER_USER_ID = '9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f'
 
 async function main() {
   console.log('Gerando vetores de teste...')
@@ -400,6 +459,52 @@ async function main() {
   const aeadVectors = [v1, v2, v3, v4]
   console.log(`  aead: ${aeadVectors.length} vectors built`)
 
+  // Vetores vault-snapshot-v3: mesmo pipeline de chave, AES-256-GCM com AAD (spec 4A.3)
+  async function buildAeadV3Vector(name, kdfRef, nonceBuf, userId, payloadObj, description) {
+    const nonceB64 = bytesToBase64(nonceBuf)
+    const plaintext = JSON.stringify(payloadObj)
+    const aad = vaultAadV3(userId)
+    const ct = await encryptAesGcm(rawKey, plaintext, nonceBuf, aad)
+    const encB64 = bytesToBase64(ct)
+    const envJson = canonicalEnvelopeV3Json(nonceB64, encB64)
+    return {
+      name,
+      description,
+      kdfVectorRef: kdfRef,
+      userId,
+      otherUserId: OTHER_USER_ID,
+      version: V3.version,
+      alg: V3.alg,
+      kdf: V3.kdf,
+      nonceBase64: nonceB64,
+      plaintextJsonUtf8: plaintext,
+      aadHex: bytesToHex(aad),
+      encryptedBase64: encB64,
+      canonicalEnvelopeJsonUtf8: envJson,
+      dataHashHexLower: await dataHashOf(envJson),
+    }
+  }
+
+  console.log('  aead-v3: building vectors with AAD')
+  const v3a = await buildAeadV3Vector(
+    'aead-v3-envelope',
+    firstKdf.name,
+    base64ToBytes(FIXED_NONCE_V3A_B64),
+    FIXED_USER_ID,
+    JSON.parse(v1.plaintextJsonUtf8),
+    'vault-snapshot-v3 of the aead-envelope-v2 payload; AAD binds version, alg, kdf and userId'
+  )
+  const v3b = await buildAeadV3Vector(
+    'aead-v3-card-item',
+    firstKdf.name,
+    base64ToBytes(FIXED_NONCE_V3B_B64),
+    FIXED_USER_ID,
+    JSON.parse(v2.plaintextJsonUtf8),
+    'vault-snapshot-v3 of the card payload (semantic nulls preserved)'
+  )
+  const aeadV3Vectors = [v3a, v3b]
+  console.log(`  aead-v3: ${aeadV3Vectors.length} vectors built`)
+
   // Preserve generatedAt when the cryptographic values are unchanged to avoid
   // timestamp-only commits that add noise to parity reviews.
   let generatedAt = new Date().toISOString()
@@ -410,7 +515,9 @@ async function main() {
                       JSON.stringify(kdfVectors.map(v => v.derivedKeyHex))
       const sameAead = JSON.stringify(existing.aeadVectors?.map(v => v.dataHashHexLower)) ===
                        JSON.stringify(aeadVectors.map(v => v.dataHashHexLower))
-      if (sameKdf && sameAead && existing.generatedAt) {
+      const sameAeadV3 = JSON.stringify(existing.aeadV3Vectors?.map(v => v.dataHashHexLower)) ===
+                         JSON.stringify(aeadV3Vectors.map(v => v.dataHashHexLower))
+      if (sameKdf && sameAead && sameAeadV3 && existing.generatedAt) {
         generatedAt = existing.generatedAt
       }
     } catch {
@@ -432,15 +539,17 @@ async function main() {
       step3: 'Argon2id(password=combinedInput_utf8, salt=saltBytes_32bytes, params=users.kdf_params)',
       step4: 'AES-256-GCM key = argon2_output_32bytes diretamente (sem KDF adicional)',
       step5: 'Envelope vault-snapshot-v2: {"version","nonce","encrypted"} ordem fixa; dataHash = SHA-256 hex lower do JSON UTF-8',
+      step6: 'Envelope vault-snapshot-v3: {"version","alg","kdf","nonce","encrypted"} ordem fixa; AES-GCM com AAD = LP("safebox/vault-aad/v1")||LP(version)||LP(alg)||LP(kdf)||LP(userId), LP = uint32 BE + UTF-8',
     },
     kdfVectors,
     aeadVectors,
+    aeadV3Vectors,
   }
 
   writeFileSync(VECTORS_PATH, JSON.stringify(output, null, 2) + '\n', 'utf-8')
 
   const tookSec = ((Date.now() - started) / 1000).toFixed(2)
-  console.log(`OK - ${kdfVectors.length} vetores KDF + ${output.aeadVectors.length} vetores AEAD gerados em ${tookSec}s`)
+  console.log(`OK - ${kdfVectors.length} vetores KDF + ${output.aeadVectors.length} vetores AEAD v2 + ${output.aeadV3Vectors.length} vetores AEAD v3 gerados em ${tookSec}s`)
   console.log(`Arquivo: ${VECTORS_PATH}`)
 }
 
