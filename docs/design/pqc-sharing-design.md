@@ -2,7 +2,7 @@
 
 **Status:** desenho. Não há código, migração nem mudança de RLS associados a este documento.
 **Data:** 03/12/2026
-**Depende de:** `docs/vault-protocol-spec.md` 1.1 (envelope `vault-snapshot-v3`, AAD com prefixo de tamanho) e `docs/reports/pqc-readiness-2026-12.md`.
+**Depende de:** `docs/vault-protocol-spec.md` 1.1 (envelope `vault-snapshot-v3`, AAD com prefixo de tamanho) e o relatório interno de prontidão pós-quântica (dez/2026, não versionado).
 
 ---
 
@@ -177,7 +177,7 @@ Ativos: o conteúdo dos itens compartilhados, as `item_key`, as seeds de identid
 | T6 | Downgrade de algoritmo no registro | servidor | Campos de algoritmo no AAD e na assinatura; lista fixa (fail closed) | Baixo |
 | T7 | Revogação ineficaz | ex-destinatário | Gira a `item_key` e recifra; recria os registros para quem fica | Quem já viu, viu |
 | T8 | Senha-mestra comprometida | atacante com a senha | Igual ao cofre. A seed de identidade cai junto; o procedimento é rotacionar a identidade (fluxo 5) e girar as chaves dos itens | Alto, como no cofre |
-| T9 | Cliente web comprometido (JS servido malicioso, XSS) | quem controla o JS entregue | CSP, SRI, M-1 do relatório (certificados PQ dependem dos provedores) | Alto e inerente a cofres web |
+| T9 | Cliente web comprometido (JS servido malicioso, XSS) | quem controla o JS entregue | CSP, SRI; certificados PQ dependem dos provedores (Vercel, CAs) | Alto e inerente a cofres web |
 | T10 | Vazamento de metadados (quem compartilha com quem, quando, quanto) | servidor | Não mitigado (não-objetivo) | Aceito |
 | T11 | Canal lateral de tempo nas operações em JS | adversário local | Poucas operações, sempre por ação do usuário | Baixo, registrado |
 | T12 | Interop draft-06 × draft-10 gera falha ou, pior, um KEM inconsistente | implementação | Gate 6.1.1 com vetores cruzados | Bloqueante até ser resolvido |

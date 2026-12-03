@@ -360,7 +360,7 @@ Per-item behavior MUST match the current web implementation:
 
 For v1, iOS **read** support for legacy format is required. **Write** (creating/editing) never produces the legacy format: it produces `vault-snapshot-v2` or `vault-snapshot-v3` according to §4B.2.
 
-> **Known gap (2026-12)**: the iOS client does not implement legacy (array) reading yet; it reads `vault-snapshot-v2` and `vault-snapshot-v3` only. See `docs/reports/pqc-readiness-2026-12.md`, finding M-4.
+> **Known gap (2026-12)**: the iOS client does not implement legacy (array) reading yet; it reads `vault-snapshot-v2` and `vault-snapshot-v3` only. Tracked as a known gap in the internal post-quantum readiness review (Dec 2026).
 
 ---
 
@@ -400,4 +400,4 @@ Any change to this document requires:
 | Version | Date | Change |
 |---|---|---|
 | 1.0 | — | Initial canonical spec (`vault-snapshot-v2`, legacy read). |
-| 1.1 | 2026-12-03 | Adds `vault-snapshot-v3` (declared `alg`/`kdf`, AAD bound to `version`, `alg`, `kdf` and `userId`), the coordinated write switch, lazy migration and anti-downgrade rules (§4A, §4B). KDF parameters, salt and nonce sizes and the `dataHash` definition are unchanged. Motivation: `docs/reports/pqc-readiness-2026-12.md`. |
+| 1.1 | 2026-12-03 | Adds `vault-snapshot-v3` (declared `alg`/`kdf`, AAD bound to `version`, `alg`, `kdf` and `userId`), the coordinated write switch, lazy migration and anti-downgrade rules (§4A, §4B). KDF parameters, salt and nonce sizes and the `dataHash` definition are unchanged. Motivation: internal post-quantum readiness review (Dec 2026, not versioned). |
