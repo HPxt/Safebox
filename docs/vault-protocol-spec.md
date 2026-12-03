@@ -229,6 +229,10 @@ Clients MUST read: `vault-snapshot-v3`, `vault-snapshot-v2` and the legacy array
 - The switch exists so that **no client writes v3 before every client can read it**. It is turned on in a coordinated release, after web and iOS implement this section and pass the vectors:
   - Web: build-time env `REACT_APP_VAULT_WRITE_V3=true` (`VAULT_WRITE_V3_ENABLED` in `frontend/src/services/vaultEnvelope.ts`). Default: off.
   - iOS: `VaultEnvelopeWritePolicy.writeV3Enabled` in `SafeBoxCrypto`. Default: off.
+- **Preconditions before turning the switch on (all required):**
+  1. Every client still in use reads v3. Pre-1.1 **web** clients are dangerous, not just unable to read: they set the vault version before decrypting and, on `createCredential`, swallow the read error and replace the whole vault with the new item. If such a client meets a v3 vault, it deletes the user's data.
+  2. A server-side guard that rejects replacing a v3 snapshot with a lower format must cover **every** write path. The backend guard (§4B.4 rule 4) does not cover the web's direct-to-Supabase fallback, which is the path used in production while no backend is deployed. This requires a database trigger (a separately approved migration).
+  3. Web and iOS pass the shared v3 vectors bit for bit, and the iOS app (not only `SafeBoxCore`) has been built and tested on a device.
 
 ### 4B.3 Lazy migration
 
