@@ -332,27 +332,38 @@ export class CryptoService {
     }
   }
 
+  // Parâmetros AES-GCM. `additionalData` (AAD) só é incluído quando informado,
+  // para que v2/legado continuem byte a byte iguais ao spec 1.0.
+  private static aesGcmParams(nonceBytes: Uint8Array, additionalData?: Uint8Array): AesGcmParams {
+    const params: AesGcmParams = {
+      name: 'AES-GCM',
+      iv: nonceBytes,
+      tagLength: TAG_SIZE * 8
+    }
+    if (additionalData !== undefined) {
+      params.additionalData = additionalData
+    }
+    return params
+  }
+
   // Criptografar dados com AES-GCM
   static async encrypt(
-    data: string, 
-    key: CryptoKey, 
-    nonce?: string
+    data: string,
+    key: CryptoKey,
+    nonce?: string,
+    additionalData?: Uint8Array
   ): Promise<{ encrypted: string; nonce: string }> {
     // Gerar nonce se não fornecido
     const nonceToUse = nonce || this.generateNonce()
     const nonceBytes = Uint8Array.from(atob(nonceToUse), c => c.charCodeAt(0))
-    
+
     // Converter dados para ArrayBuffer
     const encoder = new TextEncoder()
     const dataBytes = encoder.encode(data)
-    
+
     // Criptografar
     const encryptedBuffer = await crypto.subtle.encrypt(
-      {
-        name: 'AES-GCM',
-        iv: nonceBytes,
-        tagLength: TAG_SIZE * 8
-      },
+      this.aesGcmParams(nonceBytes, additionalData),
       key,
       dataBytes
     )
@@ -367,20 +378,17 @@ export class CryptoService {
   // Descriptografar dados com AES-GCM
   static async decrypt(
     encryptedData: string, 
-    key: CryptoKey, 
-    nonce: string
+    key: CryptoKey,
+    nonce: string,
+    additionalData?: Uint8Array
   ): Promise<string> {
     // Converter de base64 para ArrayBuffer
     const encryptedBytes = Uint8Array.from(atob(encryptedData), c => c.charCodeAt(0))
     const nonceBytes = Uint8Array.from(atob(nonce), c => c.charCodeAt(0))
-    
+
     // Descriptografar
     const decryptedBuffer = await crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: nonceBytes,
-        tagLength: TAG_SIZE * 8
-      },
+      this.aesGcmParams(nonceBytes, additionalData),
       key,
       encryptedBytes
     )

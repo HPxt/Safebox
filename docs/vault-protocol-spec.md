@@ -1,6 +1,6 @@
 # SafeBox Vault Protocol Specification
 
-**Version**: 1.0  
+**Version**: 1.1  
 **Status**: Canonical (source of truth for all clients)  
 **Applies to**: Web client (TypeScript), iOS client (Swift v1+)
 
@@ -90,7 +90,7 @@ The active level is stored in `users.kdf_params`. If iOS detects a level that ca
 | Key | 32 bytes from Argon2id output |
 | Nonce / IV | 12 bytes (96 bits), random per encrypt |
 | Tag length | 16 bytes (128 bits) |
-| AAD | None |
+| AAD | None for `vault-snapshot-v2` and legacy. `vault-snapshot-v3` uses the AAD defined in §4A.3 |
 
 ### 3.2 Nonce generation
 
@@ -153,6 +153,102 @@ Where `encryptedData` is the full JSON string of the envelope (e.g. `{"version":
 - Example: `9a5fcdd85e01f3c382d81f7373b99102a4d9e9b0dcaa917f9eb6ada7c1229095`
 
 ---
+
+## 4A. Vault Snapshot Envelope (vault-snapshot-v3)
+
+`vault-snapshot-v3` adds **crypto-agility** and **AAD** to the envelope. It does not change the key derivation (§2), the KDF parameters, the salt, the nonce size, the tag size or the `dataHash` definition (§4.3). A v3 envelope is decrypted with the same key as a v2 envelope.
+
+### 4A.1 Structure
+
+```json
+{"version":"vault-snapshot-v3","alg":"A256GCM","kdf":"pbkdf2-sha256+argon2id","nonce":"<base64>","encrypted":"<base64>"}
+```
+
+| Field | Value in v3 | Meaning |
+|---|---|---|
+| `version` | `"vault-snapshot-v3"` | Envelope format. |
+| `alg` | `"A256GCM"` | Content cipher: AES-256-GCM, 12-byte nonce, 16-byte tag, `encrypted = base64(ciphertext \|\| tag)` exactly as in §3. |
+| `kdf` | `"pbkdf2-sha256+argon2id"` | Identifies the key derivation **algorithm** of §2. The **parameters** stay in `users.kdf_params` (single source of truth) and are NOT copied into the envelope. |
+| `nonce` | base64, 12 bytes decoded | Random per encrypt (§3.2). |
+| `encrypted` | base64 | `ciphertext \|\| tag`. |
+
+Registry rule (**fail closed**): a client MUST reject a v3 envelope whose `alg` or `kdf` is not one of the values above. A future algorithm is introduced as a new registered value (or a new `version`) together with code, spec and vectors; clients never "guess" or fall back.
+
+### 4A.2 Serialization rules
+
+Same as §4.2, with the key order fixed as: `version`, `alg`, `kdf`, `nonce`, `encrypted`. No whitespace, UTF-8 without BOM, no pretty-printing. Values are JSON strings (in practice pure ASCII; standard JSON string escaping applies).
+
+`dataHash` is computed exactly as in §4.3, over the full v3 canonical JSON string.
+
+### 4A.3 Additional authenticated data (AAD)
+
+```
+AAD = LP("safebox/vault-aad/v1")
+   || LP(version)
+   || LP(alg)
+   || LP(kdf)
+   || LP(userId)
+
+LP(x) = uint32_big_endian(byte_length(utf8(x))) || utf8(x)
+```
+
+Rules:
+
+1. Every field is **length-prefixed** (4-byte big-endian unsigned length, then the UTF-8 bytes), so no separator ambiguity is possible (`"ab"+"c"` ≠ `"a"+"bc"`).
+2. The first field is the fixed context label `safebox/vault-aad/v1` (domain separation). A different AAD layout requires a new label.
+3. `version`, `alg` and `kdf` are the **values of the parsed envelope fields**, never the raw JSON bytes. This keeps the AAD stable when a store reorders keys (the legacy `vaults` table is JSONB, which reorders keys).
+4. `userId` is the authenticated Supabase user id (`auth.users.id`) **of the current session**, never a value read from the envelope or from the payload. It MUST be the canonical UUID form: clients lowercase it and then require `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`; anything else is rejected before encrypt or decrypt. (Swift's `UUID().uuidString` is uppercase; that is why lowercasing is mandatory.)
+5. The AAD is passed to AES-GCM as `additionalData` (Web Crypto) / `authenticating:` (CryptoKit / swift-crypto). It is not stored anywhere; both sides recompute it.
+
+Worked example (`userId = 3f2b8c1e-9a4d-4e6b-8c7f-1a2b3c4d5e6f`, 122 bytes):
+
+```
+00000014 73616665626f782f7661756c742d6161642f7631                      "safebox/vault-aad/v1"
+00000011 7661756c742d736e617073686f742d7633                            "vault-snapshot-v3"
+00000007 4132353647434d                                                "A256GCM"
+00000016 70626b6466322d7368613235362b6172676f6e326964                  "pbkdf2-sha256+argon2id"
+00000024 33663262386331652d396134642d346536622d386337662d316132623363346435653666  userId
+```
+
+What the AAD guarantees:
+
+- A v3 ciphertext only decrypts for the user it was written for (defense in depth today, since keys are already per user; essential once keys can be shared, see `docs/design/pqc-sharing-design.md`).
+- Changing `version`, `alg` or `kdf` in a stored envelope makes decryption fail. In particular, a v3 ciphertext relabelled as v2 (no AAD) does not decrypt.
+
+What it does **not** guarantee: a malicious server can still return an **older, genuine** snapshot of the same user (rollback). The floor in §4B.4 only detects a rollback to an older **format** on a device that has already seen the newer one.
+
+## 4B. Compatibility, write switch and downgrade rules
+
+### 4B.1 Reading
+
+Clients MUST read: `vault-snapshot-v3`, `vault-snapshot-v2` and the legacy array (§7). Any other `version` is rejected (`Unsupported vault payload format`). Format ranks: legacy = 1, v2 = 2, v3 = 3.
+
+### 4B.2 Writing and the coordinated switch
+
+- Writes produce **v3** when the v3 write switch is on, or when the vault is already v3 for this user (§4B.4). Otherwise they produce **v2**, exactly as in spec 1.0.
+- The switch exists so that **no client writes v3 before every client can read it**. It is turned on in a coordinated release, after web and iOS implement this section and pass the vectors:
+  - Web: build-time env `REACT_APP_VAULT_WRITE_V3=true` (`VAULT_WRITE_V3_ENABLED` in `frontend/src/services/vaultEnvelope.ts`). Default: off.
+  - iOS: `VaultEnvelopeWritePolicy.writeV3Enabled` in `SafeBoxCrypto`. Default: off.
+- **Preconditions before turning the switch on (all required):**
+  1. Every client still in use reads v3. Pre-1.1 **web** clients are dangerous, not just unable to read: they set the vault version before decrypting and, on `createCredential`, swallow the read error and replace the whole vault with the new item. If such a client meets a v3 vault, it deletes the user's data.
+  2. A server-side guard that rejects replacing a v3 snapshot with a lower format must cover every **update** of the snapshot. The backend guard (§4B.4 rule 4) does not cover the web's direct-to-Supabase fallback, which is the path used in production while no backend is deployed. Migration `015` (§4B.4 rule 5) provides it: it must be **applied in staging and then in production, and its post-checks run**, before the switch is turned on.
+  3. Web and iOS pass the shared v3 vectors bit for bit, and the iOS app (not only `SafeBoxCore`) has been built and tested on a device.
+
+### 4B.3 Lazy migration
+
+There is no bulk migration. With the switch on, a v2 (or legacy) vault becomes v3 on its **next normal save** (create, edit, delete, import, master-password change). Unsaved vaults stay v2 indefinitely and remain readable.
+
+### 4B.4 Anti-downgrade
+
+1. **Client floor.** Each client keeps, per user and per device, the highest format it has successfully decrypted or written (the *floor*). Web: `localStorage["safebox_vault_envelope_floor:<userId>"]`. iOS: `UserDefaults` key `safebox.vault.envelope-floor.<userId>`. The floor is not secret.
+2. A read whose format rank is **below the floor** fails with a downgrade error and is not decrypted.
+3. A write never uses a format below `max(floor, format of the vault currently loaded)`. Once a vault is v3, a client never writes v2 over it, even with the switch off.
+4. **Backend.** On `PUT /api/vault`, and on backup restore, the backend parses only the envelope's top-level `version` field of the stored and of the submitted snapshot (no decryption, no plaintext; zero-knowledge preserved) and rejects with `409 Conflict` a write whose rank is lower than the stored one.
+5. **Database guard.** `docs/sql/migrations/015_vault_envelope_downgrade_guard.sql` adds a `BEFORE UPDATE` trigger on `credentials.enc_blob` and `vaults.encrypted_data` that applies the same rank rule to every **update** of the snapshot, from any writer (anon, authenticated, service_role), including the web's direct-to-Supabase fallback. It rejects with SQLSTATE `23514` (`vault envelope downgrade rejected`). **Out of scope, on purpose:** writing `NULL` (clearing), `DELETE` and `INSERT` are not checked, so clearing or deleting a v3 vault and then writing v2 is a deliberate reset, not the pre-1.1 client failure mode. A stored value with no rank (not JSON, unknown format) is not protected, so a bad stored value never locks the user out. The trigger checks the `version` label only; it is not an integrity control.
+
+### 4B.5 `userId` stability
+
+The AAD binds a v3 vault to `auth.users.id`. That id does not change on email change, login-password change, master-password change or KDF rotation. It **does** change if users are recreated in another Supabase project: any project migration MUST preserve `auth.users.id` (e.g. `pg_dump`/restore of `auth.users`), otherwise v3 vaults become undecryptable.
 
 ## 5. Vault Payload (inner plaintext)
 
@@ -262,13 +358,17 @@ Per-item behavior MUST match the current web implementation:
 - If an item has both `encryptedPassword` **and** `passwordNonce`, decrypt that item password.
 - Otherwise, preserve the item as-is (do not fail, do not drop fields).
 
-For v1, iOS **read** support for legacy format is required. **Write** (creating/editing) must always produce `vault-snapshot-v2`.
+For v1, iOS **read** support for legacy format is required. **Write** (creating/editing) never produces the legacy format: it produces `vault-snapshot-v2` or `vault-snapshot-v3` according to §4B.2.
+
+> **Known gap (2026-12)**: the iOS client does not implement legacy (array) reading yet; it reads `vault-snapshot-v2` and `vault-snapshot-v3` only. Tracked as a known gap in the internal post-quantum readiness review (Dec 2026).
 
 ---
 
 ## 8. Test Vectors
 
 Test vectors are maintained in `.cursor/skills/swift-crypto-parity/test-vectors.json`.
+
+The file contains `kdfVectors`, `aeadVectors` (`vault-snapshot-v2`) and `aeadV3Vectors` (`vault-snapshot-v3`, with `userId`, AAD hex and the full canonical envelope). The iOS copy at `ios/SafeBoxCore/Tests/SafeBoxCryptoTests/Fixtures/test-vectors.json` MUST be byte-identical.
 
 To regenerate (deterministic, same output if pipeline unchanged):
 
@@ -294,3 +394,10 @@ Any change to this document requires:
 4. PR description references this spec and explains the motivation
 
 **Never** change the serialization format without a coordinated version bump across all clients.
+
+### 9.1 Revision history
+
+| Version | Date | Change |
+|---|---|---|
+| 1.0 | — | Initial canonical spec (`vault-snapshot-v2`, legacy read). |
+| 1.1 | 2026-12-03 | Adds `vault-snapshot-v3` (declared `alg`/`kdf`, AAD bound to `version`, `alg`, `kdf` and `userId`), the coordinated write switch, lazy migration and anti-downgrade rules (§4A, §4B). KDF parameters, salt and nonce sizes and the `dataHash` definition are unchanged. Motivation: internal post-quantum readiness review (Dec 2026, not versioned). |

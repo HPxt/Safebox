@@ -8,6 +8,7 @@ public enum VaultSyncError: Error, Equatable {
     case invalidPlaintext
     case versionConflict
     case folderLoadFailed
+    case envelopeDowngrade
 }
 
 public enum KDFProfileSource: String, Sendable, Equatable {
@@ -97,11 +98,19 @@ public struct VaultReadResult: Sendable, Equatable {
     public let record: VaultRecord
     public let plaintext: VaultPlaintextPayload
     public let folders: [FolderSummary]
+    /// Envelope format of the stored vault (spec §4B). Writes never go below it.
+    public let format: VaultEnvelopeFormat
 
-    public init(record: VaultRecord, plaintext: VaultPlaintextPayload, folders: [FolderSummary]) {
+    public init(
+        record: VaultRecord,
+        plaintext: VaultPlaintextPayload,
+        folders: [FolderSummary],
+        format: VaultEnvelopeFormat = .v2
+    ) {
         self.record = record
         self.plaintext = plaintext
         self.folders = folders
+        self.format = format
     }
 }
 

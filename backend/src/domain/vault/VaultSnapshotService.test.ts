@@ -1,7 +1,8 @@
 import { ConflictError, NotFoundError, ValidationError } from '@/security/errors'
 import { VaultBackupRepository } from './VaultBackupRepository'
 import { VaultSnapshotRepository } from './VaultSnapshotRepository'
-import { VaultSnapshotService } from './VaultSnapshotService'
+import crypto from 'crypto'
+import { VaultSnapshotService, envelopeFormatRank } from './VaultSnapshotService'
 
 describe('VaultSnapshotService', () => {
   const userId = 'user-1'
@@ -187,5 +188,86 @@ describe('VaultSnapshotService', () => {
       vault: tenantVault,
       backup: createdBackup,
     })
+  })
+})
+
+describe('VaultSnapshotService envelope downgrade guard (spec §4B.4)', () => {
+  const userId = 'user-1'
+  const v2 = '{"version":"vault-snapshot-v2","nonce":"bm9uY2U=","encrypted":"Y2lwaGVy"}'
+  const v3 = '{"version":"vault-snapshot-v3","alg":"A256GCM","kdf":"pbkdf2-sha256+argon2id","nonce":"bm9uY2U=","encrypted":"Y2lwaGVy"}'
+  const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex')
+
+  const storedVault = (encryptedData: string) => ({
+    id: 'vault-1',
+    encryptedData,
+    dataHash: sha256(encryptedData),
+    version: 7,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    storageMode: 'credentials' as const,
+  })
+
+  const createService = () => {
+    const vaultRepository = {
+      getCurrentVault: jest.fn(),
+      updateCredentialVault: jest.fn(),
+      updateLegacyVault: jest.fn(),
+      restoreCredentialSnapshot: jest.fn(),
+      restoreLegacySnapshot: jest.fn(),
+    } as unknown as jest.Mocked<VaultSnapshotRepository>
+    const backupRepository = {
+      getCredentialBackup: jest.fn(),
+      getLegacyBackup: jest.fn(),
+    } as unknown as jest.Mocked<VaultBackupRepository>
+    return { service: new VaultSnapshotService(vaultRepository, backupRepository), vaultRepository, backupRepository }
+  }
+
+  it('ranks formats by the envelope version only', () => {
+    expect(envelopeFormatRank('[{"id":"1"}]')).toBe(1)
+    expect(envelopeFormatRank(v2)).toBe(2)
+    expect(envelopeFormatRank(v3)).toBe(3)
+    expect(envelopeFormatRank('{"version":"vault-snapshot-v9"}')).toBe(0)
+    expect(envelopeFormatRank('{"version":"toString"}')).toBe(0)
+    expect(envelopeFormatRank('not json')).toBe(0)
+  })
+
+  it('rejects a v2 write over a stored v3 vault without touching the repository', async () => {
+    const { service, vaultRepository } = createService()
+    vaultRepository.getCurrentVault.mockResolvedValue(storedVault(v3))
+
+    await expect(service.updateVault(userId, { encryptedData: v2, dataHash: sha256(v2), expectedVersion: 7 }))
+      .rejects.toBeInstanceOf(ConflictError)
+    expect(vaultRepository.updateCredentialVault).not.toHaveBeenCalled()
+  })
+
+  it('accepts the lazy v2 -> v3 migration and v3 -> v3 saves', async () => {
+    const { service, vaultRepository } = createService()
+    vaultRepository.updateCredentialVault.mockResolvedValue(storedVault(v3))
+
+    vaultRepository.getCurrentVault.mockResolvedValueOnce(storedVault(v2))
+    await service.updateVault(userId, { encryptedData: v3, dataHash: sha256(v3), expectedVersion: 7 })
+
+    vaultRepository.getCurrentVault.mockResolvedValueOnce(storedVault(v3))
+    await service.updateVault(userId, { encryptedData: v3, dataHash: sha256(v3), expectedVersion: 7 })
+
+    expect(vaultRepository.updateCredentialVault).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps accepting v2 -> v2 saves (switch off)', async () => {
+    const { service, vaultRepository } = createService()
+    vaultRepository.getCurrentVault.mockResolvedValue(storedVault(v2))
+    vaultRepository.updateCredentialVault.mockResolvedValue(storedVault(v2))
+
+    await service.updateVault(userId, { encryptedData: v2, dataHash: sha256(v2), expectedVersion: 7 })
+    expect(vaultRepository.updateCredentialVault).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects restoring a v2 backup over a stored v3 vault', async () => {
+    const { service, vaultRepository, backupRepository } = createService()
+    vaultRepository.getCurrentVault.mockResolvedValue(storedVault(v3))
+    backupRepository.getCredentialBackup.mockResolvedValue({ id: 'backup-1', encBlob: v2 })
+
+    await expect(service.restoreBackup(userId, 'backup-1', 7)).rejects.toBeInstanceOf(ConflictError)
+    expect(vaultRepository.restoreCredentialSnapshot).not.toHaveBeenCalled()
   })
 })

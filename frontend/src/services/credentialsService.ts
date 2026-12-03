@@ -3,6 +3,19 @@ import { Credential, CredentialFormData } from '../types'
 import CryptoService from './cryptoService'
 import { backendRequest } from './backendApi'
 import { toCleanPublicUrl } from '../utils/urlSafety'
+import {
+  VaultEnvelopeError,
+  VaultEnvelopeFormat,
+  assertNotBelowFloor,
+  chooseWriteFormat,
+  decryptVaultV2,
+  decryptVaultV3,
+  encryptVaultV2,
+  encryptVaultV3,
+  parseVaultPayload,
+  raiseEnvelopeFloor,
+  serializeVaultEnvelope,
+} from './vaultEnvelope'
 
 type VaultApiResponse = {
   id: string
@@ -12,12 +25,6 @@ type VaultApiResponse = {
   createdAt: string
   updatedAt: string
   storageMode: 'credentials' | 'vaults'
-}
-
-type EncryptedVaultEnvelope = {
-  version: 'vault-snapshot-v2'
-  nonce: string
-  encrypted: string
 }
 
 type DirectVaultRecord = {
@@ -36,6 +43,7 @@ class CredentialsService {
   private currentVaultVersion: number | null = null
   private currentVaultId: string | null = null
   private currentVaultStorageMode: 'credentials' | 'vaults' | null = null
+  private currentEnvelopeFormat: VaultEnvelopeFormat | null = null
 
   private async getCurrentUser() {
     const { data: { session } } = await supabase.auth.getSession()
@@ -76,26 +84,40 @@ class CredentialsService {
     )
   }
 
-  private async decryptVaultPayload(encryptedData: string, cryptoKey: CryptoKey): Promise<Credential[]> {
-    const parsed = JSON.parse(encryptedData)
+  // Spec §4B.1: reads legacy, vault-snapshot-v2 and vault-snapshot-v3.
+  // Spec §4B.4: a format below this device's floor is rejected before decryption.
+  private async decryptVaultPayload(
+    encryptedData: string,
+    cryptoKey: CryptoKey,
+    userId: string,
+  ): Promise<{ credentials: Credential[]; format: VaultEnvelopeFormat }> {
+    const parsed = parseVaultPayload(encryptedData)
+    assertNotBelowFloor(userId, parsed.format)
 
-    if (Array.isArray(parsed)) {
-      return this.decryptLegacySnapshot(parsed, cryptoKey)
+    let credentials: unknown
+    if (parsed.format === 'legacy') {
+      credentials = await this.decryptLegacySnapshot(parsed.items, cryptoKey)
+    } else {
+      const decrypted = parsed.format === 'v3'
+        ? await decryptVaultV3(parsed.envelope, cryptoKey, userId)
+        : await decryptVaultV2(parsed.envelope, cryptoKey)
+      credentials = JSON.parse(decrypted)
     }
 
-    if (parsed && typeof parsed === 'object' && parsed.version === 'vault-snapshot-v2') {
-      const envelope = parsed as EncryptedVaultEnvelope
-      const decrypted = await CryptoService.decrypt(envelope.encrypted, cryptoKey, envelope.nonce)
-      const credentials = JSON.parse(decrypted)
-
-      if (!Array.isArray(credentials)) {
-        throw new Error('Vault snapshot decrypted to an invalid payload')
-      }
-
-      return credentials as Credential[]
+    if (!Array.isArray(credentials)) {
+      throw new Error('Vault snapshot decrypted to an invalid payload')
     }
 
-    throw new Error('Unsupported vault payload format')
+    raiseEnvelopeFloor(userId, parsed.format)
+    return { credentials: credentials as Credential[], format: parsed.format }
+  }
+
+  private isDecryptionError(error: unknown): boolean {
+    // Web Crypto reports AES-GCM authentication failures as a DOMException named OperationError.
+    const name = (error as { name?: unknown } | null)?.name
+    const message = (error as { message?: unknown } | null)?.message
+    return name === 'OperationError'
+      || (typeof message === 'string' && message.includes('invalid payload'))
   }
 
   private isVersionConflictError(error: unknown): boolean {
@@ -197,9 +219,15 @@ class CredentialsService {
       .join('')
   }
 
-  private async createEncryptedVaultSnapshot(credentials: Credential[], cryptoKey: CryptoKey): Promise<{
+  // Spec §4B.2: v3 when the coordinated switch is on or the vault is already v3; never below.
+  private async createEncryptedVaultSnapshot(
+    credentials: Credential[],
+    cryptoKey: CryptoKey,
+    userId: string,
+  ): Promise<{
     encryptedData: string
     dataHash: string
+    format: 'v2' | 'v3'
   }> {
     const normalizedCredentials = credentials.map((credential) => ({
       ...credential,
@@ -207,17 +235,16 @@ class CredentialsService {
     }))
 
     const serialized = JSON.stringify(normalizedCredentials)
-    const { encrypted, nonce } = await CryptoService.encrypt(serialized, cryptoKey)
-    const envelope: EncryptedVaultEnvelope = {
-      version: 'vault-snapshot-v2',
-      nonce,
-      encrypted,
-    }
-    const encryptedData = JSON.stringify(envelope)
+    const format = chooseWriteFormat(userId, this.currentEnvelopeFormat)
+    const envelope = format === 'v3'
+      ? await encryptVaultV3(serialized, cryptoKey, userId)
+      : await encryptVaultV2(serialized, cryptoKey)
+    const encryptedData = serializeVaultEnvelope(envelope)
 
     return {
       encryptedData,
       dataHash: await this.calculateHash(encryptedData),
+      format,
     }
   }
 
@@ -227,24 +254,29 @@ class CredentialsService {
 
   async getCredentials(): Promise<Credential[]> {
     try {
-      await this.getCurrentUser()
+      const user = await this.getCurrentUser()
       const cryptoKey = await CryptoService.getStoredKey()
       if (!cryptoKey) {
         return []
       }
 
       const vault = await this.getVault()
+      // Clear the write state before decrypting: if decryption fails, no later save can
+      // overwrite the stored vault (a save without version state is a create, which conflicts).
+      this.currentVaultVersion = null
+      this.currentVaultId = null
+      this.currentVaultStorageMode = null
+      this.currentEnvelopeFormat = null
+
       if (!vault) {
-        this.currentVaultVersion = null
-        this.currentVaultId = null
-        this.currentVaultStorageMode = null
         return []
       }
 
+      const { credentials, format } = await this.decryptVaultPayload(vault.encryptedData, cryptoKey, user.id)
       this.currentVaultVersion = vault.version
       this.currentVaultId = vault.id
       this.currentVaultStorageMode = vault.storageMode
-      const credentials = await this.decryptVaultPayload(vault.encryptedData, cryptoKey)
+      this.currentEnvelopeFormat = format
 
       return credentials.map((credential) => ({
         ...credential,
@@ -266,7 +298,12 @@ class CredentialsService {
       let existingCredentials: Credential[] = []
       try {
         existingCredentials = await this.getCredentials()
-      } catch {
+      } catch (error) {
+        // Never continue with an empty list when the stored vault exists but cannot be read:
+        // that would replace the whole vault with the new item.
+        if (error instanceof VaultEnvelopeError || this.isDecryptionError(error)) {
+          throw error
+        }
         existingCredentials = []
       }
 
@@ -313,7 +350,12 @@ class CredentialsService {
         throw new Error('Vault esta bloqueado. Por favor, desbloqueie primeiro.')
       }
 
-      const snapshot = await this.createEncryptedVaultSnapshot(credentials, cryptoKey)
+      const user = await this.getCurrentUser()
+      const { format, ...snapshot } = await this.createEncryptedVaultSnapshot(credentials, cryptoKey, user.id)
+      const markWritten = () => {
+        this.currentEnvelopeFormat = format
+        raiseEnvelopeFloor(user.id, format)
+      }
 
       if (this.currentVaultVersion === null) {
         try {
@@ -330,6 +372,7 @@ class CredentialsService {
           const createdVault = await this.saveVaultDirectToSupabase(snapshot)
           this.setCurrentVaultState(createdVault)
         }
+        markWritten()
         return
       }
 
@@ -351,6 +394,7 @@ class CredentialsService {
         const updatedVault = await this.saveVaultDirectToSupabase(snapshot)
         this.setCurrentVaultState(updatedVault)
       }
+      markWritten()
     } catch (error: any) {
       if (error?.message?.includes('version conflict')) {
         throw new Error('Conflito de versao do cofre. Recarregue os dados antes de salvar novamente.')
@@ -573,6 +617,7 @@ class CredentialsService {
     this.currentVaultVersion = null
     this.currentVaultId = null
     this.currentVaultStorageMode = null
+    this.currentEnvelopeFormat = null
   }
 
   isUnlocked(): boolean {

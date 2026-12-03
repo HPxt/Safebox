@@ -33,6 +33,8 @@ final class AppCoordinator: ObservableObject {
     private let autoFillCandidatesStore: AutoFillSharedCandidatesStore
     private let credentialDonation: CredentialIdentityDonating
     private let biometricVaultKeyStore: BiometricVaultKeyStoring
+    /// Anti-downgrade floor for the vault envelope (docs/vault-protocol-spec.md §4B.4), persisted per user.
+    private let envelopeFloorStore: VaultEnvelopeFloorStoring = UserDefaultsVaultEnvelopeFloorStore()
     private var sessionMachine = SessionStateMachine()
     private let lockPolicy = LockPolicy(inactivityTimeout: AppCoordinator.vaultInactivityTimeout)
     private var lastInteractionAt: Date?
@@ -399,11 +401,13 @@ final class AppCoordinator: ObservableObject {
                 draftForWrite.userId = userID
             }
             let updatedPlaintext = try basePlaintext.upsertingCredential(draftForWrite)
-            let service = VaultSyncService(remoteStore: environment.vaultStore)
+            let service = VaultSyncService(remoteStore: environment.vaultStore, floorStore: envelopeFloorStore)
             _ = try await service.writeVault(
                 plaintext: updatedPlaintext,
                 key: key,
-                expectedVersion: currentVault?.record.version
+                userId: try requireCurrentUserID(),
+                expectedVersion: currentVault?.record.version,
+                currentFormat: currentVault?.format
             )
             try await loadVault(using: key)
             recordUserInteraction()
@@ -434,11 +438,13 @@ final class AppCoordinator: ObservableObject {
 
         do {
             let updatedPlaintext = try currentVault.plaintext.deletingCredential(id: id)
-            let service = VaultSyncService(remoteStore: environment.vaultStore)
+            let service = VaultSyncService(remoteStore: environment.vaultStore, floorStore: envelopeFloorStore)
             _ = try await service.writeVault(
                 plaintext: updatedPlaintext,
                 key: key,
-                expectedVersion: currentVault.record.version
+                userId: try requireCurrentUserID(),
+                expectedVersion: currentVault.record.version,
+                currentFormat: currentVault.format
             )
             try await loadVault(using: key)
             recordUserInteraction()
@@ -484,11 +490,19 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func loadVault(using key: Data) async throws {
-        let service = VaultSyncService(remoteStore: environment.vaultStore)
-        let result = try await service.readVault(key: key)
+        let service = VaultSyncService(remoteStore: environment.vaultStore, floorStore: envelopeFloorStore)
+        let result = try await service.readVault(key: key, userId: try requireCurrentUserID())
         currentVault = result
         folders = result.folders
         vaultItems = try VaultItemSummary.decodeList(from: result.plaintext.rawJSON, folders: result.folders)
+    }
+
+    /// The vault AAD (spec §4A.3) is bound to the authenticated Supabase user id.
+    private func requireCurrentUserID() throws -> String {
+        guard let userID = try environment.auth.currentUserID(), !userID.isEmpty else {
+            throw SafeBoxAppError.authSessionExpired
+        }
+        return userID
     }
 
     private func handleAuthSessionExpired() {
@@ -533,6 +547,8 @@ final class AppCoordinator: ObservableObject {
                 return "O cofre mudou em outro dispositivo. Recarregue antes de salvar."
             case .folderLoadFailed:
                 return "Nao foi possivel carregar suas pastas agora."
+            case .envelopeDowngrade:
+                return "O servidor devolveu uma versao mais antiga do cofre do que este aparelho ja viu. Nada foi alterado; contate o suporte."
             }
         }
         if let cryptoError = error as? VaultCryptoError {
