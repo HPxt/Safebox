@@ -9,6 +9,34 @@ import {
   VaultWritePayload,
 } from './types'
 
+/**
+ * Envelope format rank (docs/vault-protocol-spec.md §4B.1): legacy array = 1,
+ * vault-snapshot-v2 = 2, vault-snapshot-v3 = 3, anything else = 0.
+ * Only the top-level `version` field is read: no decryption, no plaintext (zero-knowledge).
+ */
+const ENVELOPE_RANK_BY_VERSION: Readonly<Record<string, number>> = {
+  'vault-snapshot-v2': 2,
+  'vault-snapshot-v3': 3,
+}
+
+export const envelopeFormatRank = (encryptedData: string): number => {
+  try {
+    const parsed: unknown = JSON.parse(encryptedData)
+    if (Array.isArray(parsed)) {
+      return 1
+    }
+    if (parsed && typeof parsed === 'object') {
+      const version = (parsed as { version?: unknown }).version
+      if (typeof version === 'string' && Object.prototype.hasOwnProperty.call(ENVELOPE_RANK_BY_VERSION, version)) {
+        return ENVELOPE_RANK_BY_VERSION[version] ?? 0
+      }
+    }
+  } catch {
+    // Not JSON: unknown format.
+  }
+  return 0
+}
+
 export class VaultSnapshotService {
   constructor(
     private readonly vaultRepository: VaultSnapshotRepository,
@@ -41,6 +69,8 @@ export class VaultSnapshotService {
     if (!currentVault) {
       throw new NotFoundError('Vault not found')
     }
+
+    this.ensureNoEnvelopeDowngrade(currentVault.encryptedData, payload.encryptedData)
 
     return currentVault.storageMode === 'credentials'
       ? this.vaultRepository.updateCredentialVault(
@@ -115,6 +145,9 @@ export class VaultSnapshotService {
 
     if (storageMode === 'credentials') {
       const backup = await this.backupRepository.getCredentialBackup(userId, backupId)
+      if (currentVault) {
+        this.ensureNoEnvelopeDowngrade(currentVault.encryptedData, backup.encBlob)
+      }
       const dataHash = this.calculateHash(backup.encBlob)
       return this.vaultRepository.restoreCredentialSnapshot(
         userId,
@@ -126,6 +159,9 @@ export class VaultSnapshotService {
     }
 
     const backup = await this.backupRepository.getLegacyBackup(userId, backupId)
+    if (currentVault) {
+      this.ensureNoEnvelopeDowngrade(currentVault.encryptedData, backup.encryptedData)
+    }
     const dataHash = this.calculateHash(backup.encryptedData)
     return this.vaultRepository.restoreLegacySnapshot(
       userId,
@@ -148,6 +184,13 @@ export class VaultSnapshotService {
       vault,
       backups,
       exportedAt: new Date().toISOString(),
+    }
+  }
+
+  // Spec §4B.4 rule 4: a stored v3 vault is never replaced by an older envelope format.
+  private ensureNoEnvelopeDowngrade(storedEncryptedData: string, nextEncryptedData: string): void {
+    if (envelopeFormatRank(nextEncryptedData) < envelopeFormatRank(storedEncryptedData)) {
+      throw new ConflictError('Vault envelope downgrade rejected')
     }
   }
 
