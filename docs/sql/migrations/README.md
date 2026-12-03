@@ -17,6 +17,8 @@ Aplicar **na ordem numérica** no SQL Editor do Supabase (ou via pipeline de mig
 6. `006_views_security_invoker.sql` — views com `security_invoker` (Postgres 15+)
 7. `007_grants_followup_hardening.sql` — follow-up de grants e default privileges
 8. `008_business_rule_hardening.sql` — constraints de payload, anti-race do vault, mass assignment e ownership cross-tenant
+9. `009` a `014` — hardening extra de RLS, funções de trigger, limites de campos e URLs limpas
+10. `015_vault_envelope_downgrade_guard.sql` — trigger que impede trocar o envelope do cofre por um formato mais antigo (v3 → v2/legado), em todos os caminhos de escrita, inclusive o fallback direto do web. Pré-requisito para ligar a escrita `vault-snapshot-v3` (spec §4B.2). Rollback e pós-checagem estão no próprio arquivo.
 
 ## Pós-validação (obrigatório antes de “fechar” fase BD)
 

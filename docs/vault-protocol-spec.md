@@ -231,7 +231,7 @@ Clients MUST read: `vault-snapshot-v3`, `vault-snapshot-v2` and the legacy array
   - iOS: `VaultEnvelopeWritePolicy.writeV3Enabled` in `SafeBoxCrypto`. Default: off.
 - **Preconditions before turning the switch on (all required):**
   1. Every client still in use reads v3. Pre-1.1 **web** clients are dangerous, not just unable to read: they set the vault version before decrypting and, on `createCredential`, swallow the read error and replace the whole vault with the new item. If such a client meets a v3 vault, it deletes the user's data.
-  2. A server-side guard that rejects replacing a v3 snapshot with a lower format must cover **every** write path. The backend guard (§4B.4 rule 4) does not cover the web's direct-to-Supabase fallback, which is the path used in production while no backend is deployed. This requires a database trigger (a separately approved migration).
+  2. A server-side guard that rejects replacing a v3 snapshot with a lower format must cover **every** write path. The backend guard (§4B.4 rule 4) does not cover the web's direct-to-Supabase fallback, which is the path used in production while no backend is deployed. Migration `015` (§4B.4 rule 5) provides it: it must be **applied in staging and then in production, and its post-checks run**, before the switch is turned on.
   3. Web and iOS pass the shared v3 vectors bit for bit, and the iOS app (not only `SafeBoxCore`) has been built and tested on a device.
 
 ### 4B.3 Lazy migration
@@ -244,7 +244,7 @@ There is no bulk migration. With the switch on, a v2 (or legacy) vault becomes v
 2. A read whose format rank is **below the floor** fails with a downgrade error and is not decrypted.
 3. A write never uses a format below `max(floor, format of the vault currently loaded)`. Once a vault is v3, a client never writes v2 over it, even with the switch off.
 4. **Backend.** On `PUT /api/vault`, and on backup restore, the backend parses only the envelope's top-level `version` field of the stored and of the submitted snapshot (no decryption, no plaintext; zero-knowledge preserved) and rejects with `409 Conflict` a write whose rank is lower than the stored one.
-5. **Limitation.** Writes made directly to Supabase (the web fallback when the backend is unavailable) are not covered by rule 4. Enforcing it there requires a database trigger, which is a separate, explicitly approved migration.
+5. **Database guard.** `docs/sql/migrations/015_vault_envelope_downgrade_guard.sql` adds a `BEFORE UPDATE` trigger on `credentials.enc_blob` and `vaults.encrypted_data` that applies the same rank rule to every writer (anon, authenticated, service_role), including the web's direct-to-Supabase fallback. It rejects with SQLSTATE `23514` (`vault envelope downgrade rejected`). Writing `NULL` (clearing the vault) is allowed, and `INSERT` is not checked. **Residual:** clearing a v3 vault and then writing v2 is not blocked; clearing is an explicit user action, not the pre-1.1 client failure mode.
 
 ### 4B.5 `userId` stability
 
