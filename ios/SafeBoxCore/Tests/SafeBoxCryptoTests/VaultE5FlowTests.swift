@@ -2,6 +2,9 @@ import Foundation
 import XCTest
 @testable import SafeBoxCrypto
 
+/// Synthetic Supabase user id (canonical lowercase UUID) used for the AAD and the downgrade floor.
+private let flowTestUserId = "3f2b8c1e-9a4d-4e6b-8c7f-1a2b3c4d5e6f"
+
 final class VaultE5FlowTests: XCTestCase {
     func testUnlockFetchesProfileAndReturnsUltraWarning() async throws {
         let vector = try TestVectorsLoader3.load().kdfVectors.first { $0.name == "ultra-standard" }!
@@ -58,7 +61,7 @@ final class VaultE5FlowTests: XCTestCase {
         let remote = InMemoryVaultRemoteStore(record: record, folders: [FolderSummary(id: "folder-1", name: "Work")])
         let service = VaultSyncService(remoteStore: remote)
 
-        let result = try await service.readVault(key: Data(hex: kdf.derivedKeyHex)!)
+        let result = try await service.readVault(key: Data(hex: kdf.derivedKeyHex)!, userId: flowTestUserId)
 
         XCTAssertEqual(result.record.version, 7)
         XCTAssertEqual(result.plaintext.utf8String, vector.plaintextJsonUtf8)
@@ -78,7 +81,7 @@ final class VaultE5FlowTests: XCTestCase {
         let service = VaultSyncService(remoteStore: InMemoryVaultRemoteStore(record: record))
 
         do {
-            _ = try await service.readVault(key: Data(hex: kdf.derivedKeyHex)!)
+            _ = try await service.readVault(key: Data(hex: kdf.derivedKeyHex)!, userId: flowTestUserId)
             XCTFail("Expected tamperDetected")
         } catch {
             XCTAssertEqual(error as? VaultSyncError, .tamperDetected)
@@ -98,11 +101,12 @@ final class VaultE5FlowTests: XCTestCase {
         let written = try await service.writeVault(
             plaintext: payload,
             key: Data(hex: kdf.derivedKeyHex)!,
+            userId: flowTestUserId,
             expectedVersion: nil,
             nonce12: Data(repeating: 7, count: 12)
         )
         let result = try await VaultSyncService(remoteStore: InMemoryVaultRemoteStore(record: written))
-            .readVault(key: Data(hex: kdf.derivedKeyHex)!)
+            .readVault(key: Data(hex: kdf.derivedKeyHex)!, userId: flowTestUserId)
         let json = try JSONSerialization.jsonObject(with: result.plaintext.rawJSON) as? [[String: Any]]
         let item = try XCTUnwrap(json?.first)
 
@@ -123,6 +127,7 @@ final class VaultE5FlowTests: XCTestCase {
             _ = try await service.writeVault(
                 plaintext: payload,
                 key: Data(hex: kdf.derivedKeyHex)!,
+                userId: flowTestUserId,
                 expectedVersion: 3,
                 nonce12: Data(repeating: 1, count: 12)
             )
@@ -172,7 +177,7 @@ final class VaultE5FlowTests: XCTestCase {
         )
         let service = VaultSyncService(remoteStore: fallback)
 
-        let result = try await service.readVault(key: Data(hex: kdf.derivedKeyHex)!)
+        let result = try await service.readVault(key: Data(hex: kdf.derivedKeyHex)!, userId: flowTestUserId)
 
         XCTAssertEqual(result.record.source, .supabaseLegacyVaults)
         XCTAssertEqual(result.record.version, 4)
